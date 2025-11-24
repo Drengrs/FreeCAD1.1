@@ -557,10 +557,24 @@ def Execute(op, obj):
 
         path2d = convertTo2d(pathArray)
 
-        # Use the 2D outline of the stock as the stock
-        # FIXME: This does not account for holes in the middle of stock!
-        outer_wire = TechDraw.findShapeOutline(op.stock.Shape, 1, FreeCAD.Vector(0, 0, 1))
-        stockPaths = [[discretize(outer_wire)]]
+        # Build 2D stock outline including internal holes where possible
+        stockPaths = []
+        try:
+            # Project all stock solids onto the XY plane to capture outer boundary and holes
+            stockSolids = getattr(op.stock.Shape, "Solids", [])
+            stockFaces = [f for s in stockSolids for f in s.Faces] if stockSolids else op.stock.Shape.Faces
+            stock2d = projectFacesToXY(stockFaces)
+            if getattr(stock2d, "Wires", None):
+                for face in stock2d.Faces:
+                    for wire in face.Wires:
+                        stockPaths.append([discretize(wire)])
+        except Exception as e:
+            Path.Log.warning(f"Adaptive: stock projection failed, falling back to outer wire: {e}")
+
+        # Fallback to legacy behaviour using only the outer wire if projection failed
+        if not stockPaths:
+            outer_wire = TechDraw.findShapeOutline(op.stock.Shape, 1, FreeCAD.Vector(0, 0, 1))
+            stockPaths = [[discretize(outer_wire)]]
 
         stockPath2d = convertTo2d(stockPaths)
 
