@@ -41,7 +41,7 @@ Planned work items (update status inline):
 | Status | Branch | Description |
 |--------|--------|-------------|
 | ✅ Done | `camx/adaptive-stock` | Adaptive legacy: feed polygon-with-holes to area engine (projection + fallback) and add smoke test. |
-| ⏳ Planned | `camx/helix-epsilon` | Helix/plunge epsilon guards & fallback logic. |
+| ✅ Done | `camx/helix-epsilon` | Helix/plunge epsilon guards & fallback logic. |
 | ⏳ Planned | `camx/base-preflight` | Shared Safe/Clearance preflight + warnings. |
 | ⏳ Planned | `camx/post-safety` | Standardize post headers/footers & safe transitions. |
 | ⏳ Planned | `camx/pocket-islands` | Ensure islands become holes + link lifts. |
@@ -100,6 +100,30 @@ git push -u origin camx/<topic>
 - **Depth Defaults**: `ObjectOp.updateDepths` defaults to "Facing" behavior (clearing down to Model Top) when `Base` is empty. For Stock Clearing operations, override `opUpdateDepths` to force `FinalDepth` to the Model/Stock Bottom (`ZMin`).
 - **Testing Context**: When running smoke tests via `FreeCADCmd` in a dev environment, remember that `FreeCAD` runs code from the `build/` directory. Changes to `src/` must be built or manually applied to `build/` to take effect during testing.
 - **UX impact**: These backend fixes enable a seamless "one-click" workflow for Adaptive roughing (select op -> apply) without requiring UI changes or manual geometry selection, significantly improving usability for stock clearing.
+- **Floating Point Roubustness**: When checking for geometric exact fits (e.g., hole diameter == tool diameter), always use an epsilon usage (e.g. `1e-5`) and allow fallback behaviors (like plunging instead of helical interpolation) rather than failing hard.
+
+## 11. Workflow Notes (Adaptive Stock)
+- **Branching (private)**: Work on `camx/adaptive-stock` in your fork (origin). Keep changes private until ready to merge into the integration branch (`camx/adaptive-fixes`).
+- **Commit scope (keep clean):** Only include files directly related to the change:
+  - `src/Mod/CAM/Path/Op/Adaptive.py`
+  - `src/Mod/CAM/PathScripts/PathUtils.py`
+  - `tools/tests/cam_smoke_adaptive_stock.py`
+  - `docs/camx-playbook.md`
+  Exclude local/Dev artifacts (e.g., `FreeCAD-Dev.app/`, `launch_freecad.sh`, `setup_dev_env*.sh`, `QUICKSTART.md`, `SETUP_MACOS.md`).
+- **Example push (to origin):**
+  ```sh
+  git checkout camx/adaptive-stock
+  git add src/Mod/CAM/Path/Op/Adaptive.py \
+          src/Mod/CAM/PathScripts/PathUtils.py \
+          tools/tests/cam_smoke_adaptive_stock.py \
+          docs/camx-playbook.md
+  git commit -m "CAMX: Adaptive legacy fallback + loop topology + depth defaults; tests: stabilize smoke; docs: playbook; PathUtils: deterministic controller in headless"
+  git push -u origin camx/adaptive-stock
+  ```
+- **Headless determinism**: `PathUtils.findToolController` now picks a deterministic controller in headless mode (no GUI), which stabilizes CI/smoke runs.
+- **Adaptive usage: before vs now (short):**
+  - Before: Create Adaptive op → select Base Geometry (bottom face/closed wire) → Add → Apply.
+  - Now: Create Adaptive op → Apply. Fallback uses Job Model outline and depth override machines to model/stock bottom (`ZMin`).
 
 ---
 Keep this document evolving—add nuances (e.g., fixture naming rules, coding standards) as the CAMX effort grows.
