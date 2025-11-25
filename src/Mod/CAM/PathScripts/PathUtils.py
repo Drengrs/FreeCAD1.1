@@ -489,16 +489,25 @@ def findToolController(obj, proxy, name=None):
     if len(controllers) == 0:
         raise PathNoTCExistsException()
 
+    # Choose a controller deterministically, even in headless mode
+    tc = None
+
     # If there's only one in the job, use it.
     if len(controllers) == 1:
         if name is None or name == controllers[0].Label:
             tc = controllers[0]
-        else:
-            tc = None
     elif name is not None:
-        tc = [i for i in controllers if i.Label == name][0]
-    elif UserInput:  # More than one, make the user choose.
+        # Try to find a controller with the requested label
+        matches = [i for i in controllers if i.Label == name]
+        if matches:
+            tc = matches[0]
+    elif UserInput:  # More than one, make the user choose in GUI mode.
         tc = UserInput.chooseToolController(controllers)
+
+    # Headless fallback: if we still don't have a controller, pick the first one
+    if tc is None:
+        tc = controllers[0]
+
     return tc
 
 
