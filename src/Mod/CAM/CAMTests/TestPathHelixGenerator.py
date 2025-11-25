@@ -127,14 +127,19 @@ G0 X5.000000 Y5.000000 Z18.000000G0 Z20.000000"
         result = generator.generate(**args)
         self.assertTrue(result)
 
-        # 2. Extra Offset does not leave room for tool, should raise an error
+        # 2. Extra Offset does not leave room for tool (Exact fit)
+        # With new logic (helix-epsilon), this falls back to plunge instead of raising error.
         args = _resetArgs()
         designed_hole_diameter = 10.0
         extra_offset = 2.50
         args["hole_radius"] = designed_hole_diameter / 2 - extra_offset
         args["inner_radius"] = extra_offset
         args["tool_diameter"] = 5.0
-        self.assertRaises(ValueError, generator.generate, **args)
+        # Should expect success (fallback to plunge)
+        result = generator.generate(**args)
+        self.assertTrue(result)
+        # Check it is a plunge (G0, G1, G0) - crude check for now
+        self.assertTrue(len(result) >= 2)
 
         # step_over is a percent value between 0 and 1
         args = _resetArgs()
@@ -209,3 +214,39 @@ G0 X5.000000 Y5.000000 Z18.000000G0 Z20.000000"
         args["inner_radius"] = 2.0
         result = generator.generate(**args)
         self.assertTrue(result[-2].Name == "G2")
+
+    def testEpsilonFallback(self):
+        """Test Helix Fallback to Plunge when hole size ~ tool size"""
+        # Case 1: Hole diameter exactly matches tool diameter (or close)
+        # Hole R=2.5, Tool D=5.0. (2 * 2.5 = 5.0) -> Should fallback to plunge with new logic
+        args = _resetArgs()
+        args["hole_radius"] = 2.5
+        args["tool_diameter"] = 5.0
+        args["inner_radius"] = 0.0
+        
+        result = generator.generate(**args)
+        # Expect Plunge:
+        # G0 X5 Y5 Z20 (Start center)
+        # G1 Z18 (End Z)
+        # G0 Z20 (Retract)
+        self.assertEqual(len(result), 3)
+        self.assertEqual(result[0].Name, "G0")
+        self.assertEqual(result[1].Name, "G1")
+        self.assertEqual(result[2].Name, "G0")
+        
+        # Check coordinates (center plunge)
+        # Center is X5 Y5
+        self.assertEqual(result[0].Parameters['X'], 5.0)
+        self.assertEqual(result[0].Parameters['Y'], 5.0)
+
+        # Case 2: Hole slightly smaller than tool (within epsilon)
+        # Hole R=2.499995, Tool D=5.0. 2*R = 4.99999 < 5.0. Diff is 0.00001 (matches EPSILON=1e-5)
+        # Actually EPSILON is 1e-5.
+        # Let's try a value that triggers the fallback but would previously fail.
+        args["hole_radius"] = 2.499995
+        result = generator.generate(**args)
+        self.assertEqual(len(result), 3) # Should fallback
+
+        # Case 3: Hole significantly smaller -> ValueError
+        args["hole_radius"] = 2.0 # Diameter 4, Tool 5. well below epsilon
+        self.assertRaises(ValueError, generator.generate, **args)

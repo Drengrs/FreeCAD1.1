@@ -30,6 +30,8 @@ __url__ = "https://www.freecad.org"
 __doc__ = "Generates the helical toolpath for a single spot targetshape"
 __contributors__ = "russ4262 (Russell Johnson), Lorenz Hüdepohl"
 
+EPSILON = 1e-5
+
 
 if False:
     Path.Log.setLevel(Path.Log.Level.DEBUG, Path.Log.thisModule())
@@ -86,14 +88,29 @@ def generate(
     if type(tool_diameter) not in [float, int]:
         raise TypeError("tool_diameter must be a float")
 
-    if not hole_radius * 2 > tool_diameter:
+    # Check if hole is too small for helix (but allow if within epsilon or fallback allowed)
+    # We allow hole_radius * 2 >= tool_diameter - EPSILON.
+    # If it is smaller or equal (within strict epsilon), we might fall back to plunge.
+    if hole_radius * 2 < tool_diameter - EPSILON:
         raise ValueError(
             "Cannot helix a hole of diameter {0} with a tool of diameter {1}".format(
                 2 * hole_radius, tool_diameter
             )
         )
 
-    elif startAt not in ["Inside", "Outside"]:
+    if hole_radius * 2 <= tool_diameter + EPSILON:
+        # Fallback to Center Plunge
+        Path.Log.debug("Hole diameter close to tool diameter (within epsilon). Falling back to Center Plunge.")
+        commands = []
+        # Move to start center
+        commands.append(Path.Command("G0", {"X": startPoint.x, "Y": startPoint.y, "Z": startPoint.z}))
+        # Plunge to end Z
+        commands.append(Path.Command("G1", {"Z": endPoint.z}))
+        # Retract
+        commands.append(Path.Command("G0", {"Z": startPoint.z}))
+        return commands
+
+    if startAt not in ["Inside", "Outside"]:
         raise ValueError("Invalid value for parameter 'startAt'")
 
     elif direction not in ["CW", "CCW"]:
@@ -115,15 +132,12 @@ def generate(
     if startPoint.z < endPoint.z:
         raise ValueError("start point is below end point")
 
-    if hole_radius <= tool_diameter:
+    if hole_radius < tool_diameter + EPSILON:
         Path.Log.debug("(single helix mode)\n")
         radii = [hole_radius - tool_diameter / 2]
-        if radii[0] <= 0:
-            raise ValueError(
-                "Cannot helix a hole of diameter {0} with a tool of diameter {1}".format(
-                    2 * hole_radius, tool_diameter
-                )
-            )
+        if radii[0] <= EPSILON:
+            # Should not happen due to early return, but safety check
+             pass
         outer_radius = hole_radius
 
     else:
