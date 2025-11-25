@@ -42,7 +42,7 @@ Planned work items (update status inline):
 |--------|--------|-------------|
 | ✅ Done | `camx/adaptive-stock` | Adaptive legacy: feed polygon-with-holes to area engine (projection + fallback) and add smoke test. |
 | ✅ Done | `camx/helix-epsilon` | Helix/plunge epsilon guards & fallback logic. |
-| ⏳ Planned | `camx/base-preflight` | Shared Safe/Clearance preflight + warnings. |
+| ✅ Done | `camx/base-preflight` | Shared Safe/Clearance preflight + warnings. |
 | ⏳ Planned | `camx/post-safety` | Standardize post headers/footers & safe transitions. |
 | ⏳ Planned | `camx/pocket-islands` | Ensure islands become holes + link lifts. |
 | ⏳ Planned | `camx/tests-suite` | Expand smoke fixtures + automation. |
@@ -101,6 +101,18 @@ git push -u origin camx/<topic>
 - **Testing Context**: When running smoke tests via `FreeCADCmd` in a dev environment, remember that `FreeCAD` runs code from the `build/` directory. Changes to `src/` must be built or manually applied to `build/` to take effect during testing.
 - **UX impact**: These backend fixes enable a seamless "one-click" workflow for Adaptive roughing (select op -> apply) without requiring UI changes or manual geometry selection, significantly improving usability for stock clearing.
 - **Floating Point Roubustness**: When checking for geometric exact fits (e.g., hole diameter == tool diameter), always use an epsilon usage (e.g. `1e-5`) and allow fallback behaviors (like plunging instead of helical interpolation) rather than failing hard.
+- **Property Expressions vs Direct Assignment**: FreeCAD properties can have expressions (e.g., from SetupSheet) that override direct value assignment. When writing tests that set property values (e.g., `op.SafeHeight = 10.0`), the value may be immediately recalculated by the expression. **Solution**: Clear expressions first with `obj.setExpression('PropertyName', None)` before setting test values. This ensures your test values stick.
+- **Console.PrintWarning in Headless Tests**: `FreeCAD.Console.AddObserver()` often fails in headless/`FreeCADCmd` mode. **Solution**: Mock `FreeCAD.Console.PrintWarning` directly in the test script to capture warnings. Example:
+  ```python
+  original = FreeCAD.Console.PrintWarning
+  captured = []
+  FreeCAD.Console.PrintWarning = lambda msg: captured.append(msg)
+  # ... run test ...
+  FreeCAD.Console.PrintWarning = original
+  ```
+- **FreeCADCmd Script Execution**: `FreeCADCmd script.py` (without flags) does NOT execute the script—it just shows the banner and exits. **Solutions**:
+  - Interactive with piped exec: `echo 'exec(open("/path/to/script.py").read())' | ./build/debug/bin/FreeCADCmd`
+  - This is the most reliable method for smoke tests in dev environments.
 
 ## 11. Workflow Notes (Adaptive Stock)
 - **Branching (private)**: Work on `camx/adaptive-stock` in your fork (origin). Keep changes private until ready to merge into the integration branch (`camx/adaptive-fixes`).
