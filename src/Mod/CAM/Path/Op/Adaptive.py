@@ -79,6 +79,17 @@ sceneGraph = None
 scenePathNodes = []  # for scene cleanup afterwards
 topZ = 10
 
+
+def _wires_from_shape(shape):
+    """Return discretized wires from a projected shape."""
+    wires = []
+    if getattr(shape, "Faces", None):
+        for face in shape.Faces:
+            for wire in face.Wires:
+                wires.append([discretize(wire)])
+    return wires
+
+
 # Constants to avoid magic numbers in the code
 _ADAPTIVE_MIN_STEPDOWN = 0.1
 
@@ -561,22 +572,27 @@ def Execute(op, obj):
         stockPaths = []
         try:
             # Project all stock solids onto the XY plane to capture outer boundary and holes
-            stockSolids = getattr(op.stock.Shape, "Solids", [])
+            stockSolids = getattr(op.stock.Shape, "Solids", []) or []
             stockFaces = [f for s in stockSolids for f in s.Faces] if stockSolids else op.stock.Shape.Faces
             stock2d = projectFacesToXY(stockFaces)
-            if getattr(stock2d, "Wires", None):
-                for face in stock2d.Faces:
-                    for wire in face.Wires:
-                        stockPaths.append([discretize(wire)])
+            stockPaths = _wires_from_shape(stock2d)
         except Exception as e:
             Path.Log.warning(f"Adaptive: stock projection failed, falling back to outer wire: {e}")
 
         # Fallback to legacy behaviour using only the outer wire if projection failed
         if not stockPaths:
             outer_wire = TechDraw.findShapeOutline(op.stock.Shape, 1, FreeCAD.Vector(0, 0, 1))
-            stockPaths = [[discretize(outer_wire)]]
+            if not outer_wire or not getattr(outer_wire, "Edges", None):
+                Path.Log.warning("Adaptive: stock outline fallback had no edges; using stock bounding box")
+                bb_face = Path.Geom.makeBoundBoxFace(op.stock.Shape.BoundBox, offset=0, zHeight=0)
+                stockPaths = _wires_from_shape(bb_face)
+            else:
+                stockPaths = [[discretize(outer_wire)]]
 
         stockPath2d = convertTo2d(stockPaths)
+        Path.Log.info(
+            f"Adaptive: base loops={len(path2d)}, stock loops={len(stockPath2d)} (fallback={'yes' if not stockSolids else 'no'})"
+        )
 
         # opType = area.AdaptiveOperationType.ClearingInside  # Commented out per LGTM suggestion
         if obj.OperationType == "Clearing":
@@ -1201,162 +1217,6 @@ def _workingEdgeHelperRoughing(op, obj, depths):
     return insideRegions, outsideRegions
 
 
-def _workingEdgeHelperManual(op, obj, depths):
-    # Final calculated regions- list of dicts with entries:
-    # "region" - actual shape
-    # "depths" - list of depths this region applies to
-    insideRegions = list()
-    outsideRegions = list()
-
-    # User selections, with extensions
-    selectedRegions = list()
-    selectedEdges = list()
-
-    # Get extensions and identify faces to avoid
-    extensions = FeatureExtensions.getExtensions(obj)
-    avoidFeatures = [e for e in extensions if e.avoid]
-
-    # Similarly, expand selected regions with extensions
-    for ext in extensions:
-        if not ext.avoid:
-            if wire := ext.getWire():
-                # NOTE: Can NOT just make a face directly, since that just gives
-                # the outside profile and removes internal holes
-                for f in ext.getExtensionFaces(wire):
-                    selectedRegions.extend(f.Faces)
-
-    for base, subs in obj.Base:
-        for sub in subs:
-            element = base.Shape.getElement(sub)
-            if sub.startswith("Face") and sub not in avoidFeatures:
-                shape = Part.Face(element.OuterWire) if obj.UseOutline else element
-                selectedRegions.append(shape)
-            # Omit vertical edges, since they project to nothing in the XY plane
-            # and cause processing failures later if included
-            elif sub.startswith("Edge") and not Path.Geom.isVertical(element):
-                selectedEdges.append(element)
-
-    # Multiple input solids can be selected- make a single part out of them,
-    # will process each solid separately as appropriate
-    shps = op.model[0].Shape.fuse([k.Shape for k in op.model[1:]])
-
-    # Make a face to project onto
-    # NOTE: Use 0 as the height, since that's what TechDraw.findShapeOutline
-    # uses, which we use to find the machining boundary, and the actual depth
-    # is tracked separately.
-    # NOTE: Project to the PART bounding box- with some padding- not the stock,
-    # since the stock may be smaller than the part
-    projface = Path.Geom.makeBoundBoxFace(shps.BoundBox, offset=1, zHeight=0)
-    projdir = FreeCAD.Vector(0, 0, 1)
-
-    # When looking for selected edges, project to a single plane first, THEN try
-    # to find wires. Take all the resulting wires and make faces in one shot to
-    # make bullseye-style cutouts where selected wires nest.
-    edgefaces = list()
-    if selectedEdges:
-        pp = [projface.makeParallelProjection(e, projdir).Wires[0] for e in selectedEdges]
-        ppe = list()
-        for w in pp:
-            ppe += w.Edges
-        edgeWires = DraftGeomUtils.findWires(ppe)
-        edgefaces = Part.makeFace(edgeWires).Faces
-
-    selectedRefined = projectFacesToXY(selectedRegions + edgefaces)
-
-    # If the user selected only faces that don't have an XY projection AND no
-    # edges, give a useful message
-    if not selectedRefined.Wires:
-        Path.Log.warning("Selected faces/wires have no projection on the XY plane")
-        return insideRegions, outsideRegions
-
-    lastdepth = obj.StartDepth.Value
-
-    for depth in depths:
-        # If our depth is above the top of the stock, there's nothing to machine
-        if depth >= op.stock.Shape.BoundBox.ZMax:
-            lastdepth = depth
-            continue
-
-        # NOTE: See note in _workingEdgeHelperRoughing- tl;dr slice stock
-        # lower than cut depth to effectively leave (at least) obj.ZStockToLeave
-        aboveRefined = _getSolidProjection(shps, depth - obj.ZStockToLeave.Value)
-
-        # Create appropriate tuples and add to list, processing inside/outside
-        # as requested by operation
-        if obj.Side == "Outside":
-            # Outside is based on the outer wire of the faces of aboveRefined
-            # Insides are based on the remaining "below" regions, masked by the
-            # "above"- if something is above an area, we can't machine it in 2.5D
-
-            # Outside: Take the outer wire of the above faces, added to selected
-            # edges and regions
-            # NOTE: Exactly one entry per depth (not necessarily one depth entry per
-            # stepdown, however), which is a LIST of the wires we're staying outside
-            # NOTE: Do this FIRST- if any inside regions share enough of an edge
-            # with an outside region for a tool to get through, we want to skip them
-            # for the current stepdown
-            # NOTE: This check naively seems unnecessary, but it's possible the
-            # user selected a vertical face as the only face to stay outside of,
-            # and we're above the model, causing keepOutFaces to be empty
-            if keepOutFaces := [
-                Part.makeFace(TechDraw.findShapeOutline(f, 1, projdir))
-                for f in aboveRefined.Faces + selectedRefined.Faces
-            ]:
-                finalMerge = keepOutFaces[0].fuse(keepOutFaces[1:])
-            else:
-                finalMerge = selectedRefined
-            # Without removeSplitter(), concatenate will sometimes fail when
-            # trying to merge faces that are (eg) connected A-B and B-C,
-            # seemingly when trying to merge A-C
-            regions = DraftGeomUtils.concatenate(finalMerge.removeSplitter())
-
-            # If this region exists in our list, it has to be the last entry, due to
-            # proceeding in order and having only one per depth. If it's already
-            # there, replace with the new, deeper depth, else add new
-            # NOTE: Do NOT need a check for whether outsideRegions[-1]["region"]
-            # is valid since we have a user-specified region regardless of depth
-            # NOTE: See "isNull() note" at top of file
-            if (
-                outsideRegions
-                and regions.Wires
-                and not regions.cut(outsideRegions[-1]["region"]).Wires
-            ):
-                outsideRegions[-1]["depths"].append(depth)
-            else:
-                outsideRegions.append({"region": regions, "depths": [depth]})
-
-        # Inside
-        # For every area selected by the user, project to a plane
-        # NOTE: See "isNull() note" at top of file
-        else:
-            if aboveRefined.Wires:
-                finalCut = selectedRefined.cut(aboveRefined)
-            else:
-                finalCut = selectedRefined
-
-            # Split up into individual faces if any are disjoint, then update
-            # insideRegions- either by adding a new entry OR by updating the depth
-            # of an existing entry
-            for f in finalCut.Faces:
-                addNew = True
-                # Brute-force search all existing regions to see if any are the same
-                newtop = lastdepth
-                for rdict in insideRegions:
-                    # FIXME: Smarter way to do this than a full cut operation?
-                    if not rdict["region"].cut(f).Wires:
-                        rdict["depths"].append(depth)
-                        addNew = False
-                        break
-                if addNew:
-                    insideRegions.append({"region": f, "depths": [depth]})
-
-        # Update the last depth step
-        lastdepth = depth
-    # end for depth
-
-    return insideRegions, outsideRegions
-
-
 def _get_working_edges(op, obj):
     """_get_working_edges(op, obj)...
     Compile all working edges from the Base Geometry selection (obj.Base)
@@ -1376,23 +1236,50 @@ def _get_working_edges(op, obj):
             avoidFeatures.append(e.feature)
 
     # Get faces selected by user
-    for base, subs in obj.Base:
-        for sub in subs:
-            if sub.startswith("Face"):
-                if sub not in avoidFeatures:
-                    if obj.UseOutline:
-                        face = base.Shape.getElement(sub)
-                        # get outline with wire_A method used in PocketShape, but it does not play nicely later
-                        # wire_A = TechDraw.findShapeOutline(face, 1, FreeCAD.Vector(0.0, 0.0, 1.0))
-                        wire_B = face.OuterWire
-                        shape = Part.Face(wire_B)
-                    else:
-                        shape = base.Shape.getElement(sub)
-                    all_regions.append(shape)
-            elif sub.startswith("Edge"):
-                # Save edges for later processing
-                rawEdges.append(base.Shape.getElement(sub))
+    if obj.Base:
+        for base, subs in obj.Base:
+            for sub in subs:
+                if sub.startswith("Face"):
+                    if sub not in avoidFeatures:
+                        if obj.UseOutline:
+                            face = base.Shape.getElement(sub)
+                            # get outline with wire_A method used in PocketShape, but it does not play nicely later
+                            # wire_A = TechDraw.findShapeOutline(face, 1, FreeCAD.Vector(0.0, 0.0, 1.0))
+                            wire_B = face.OuterWire
+                            shape = Part.Face(wire_B)
+                        else:
+                            shape = base.Shape.getElement(sub)
+                        all_regions.append(shape)
+                elif sub.startswith("Edge"):
+                    # Save edges for later processing
+                    rawEdges.append(base.Shape.getElement(sub))
     # Efor
+    elif hasattr(op, "model") and op.model:
+        # Path.Log.info(f"Adaptive: Use Job Model fallback. Model contains {len(op.model)} objects.")
+        for base in op.model:
+            if hasattr(base, "Shape"):
+                try:
+                    # Use the outline of the model as the machining region
+                    outline = TechDraw.findShapeOutline(base.Shape, 1, FreeCAD.Vector(0, 0, 1))
+                    if outline and getattr(outline, "Edges", None):
+                        shape = Part.makeFace(outline)
+                        all_regions.append(shape)
+                        Path.Log.info(f"Adaptive: Added outline for {base.Label} (fallback)")
+                    else:
+                        # Fallback to bounding box if outline fails
+                        Path.Log.warning(f"Adaptive: Outline failed or empty for {base.Label}, using bounding box")
+                        bb_face = Path.Geom.makeBoundBoxFace(base.Shape.BoundBox, offset=0, zHeight=0)
+                        all_regions.append(bb_face)
+                except Exception as e:
+                    Path.Log.error("Adaptive: Failed to get outline from model {}: {}".format(base.Label, e))
+                    # Fallback to bounding box on exception
+                    try:
+                        bb_face = Path.Geom.makeBoundBoxFace(base.Shape.BoundBox, offset=0, zHeight=0)
+                        all_regions.append(bb_face)
+                    except Exception as e2:
+                        Path.Log.error(f"Adaptive: Bounding box fallback also failed: {e2}")
+    else:
+        Path.Log.warning("Adaptive: No Base selected and no Job Model found (or op.model unset).")
 
     # Process selected edges
     if rawEdges:
@@ -1418,8 +1305,11 @@ def _get_working_edges(op, obj):
         obj.removalshape = Part.makeCompound(horizontal)
         for f in horizontal:
             for w in f.Wires:
+                # Group edges by wire to form a continuous loop
+                wire_pts = []
                 for e in w.Edges:
-                    edge_list.append([discretize(e)])
+                    wire_pts.append(discretize(e))
+                edge_list.append(wire_pts)
 
     return edge_list
 
@@ -1899,6 +1789,38 @@ class PathAdaptive(PathOp.ObjectOp):
         obj.OrderCutsByRegion = False
         obj.ModelAwareExperiment = False
         FeatureExtensions.set_default_property_values(obj, job)
+
+    def opUpdateDepths(self, obj):
+        """opUpdateDepths(obj) ... Override to default to model depth when base is missing."""
+        if not obj.Base and hasattr(self, "model") and self.model:
+            # Calculate bounding box of all model objects
+            zmin = float('inf')
+            zmax = float('-inf')
+            found = False
+            for m in self.model:
+                if hasattr(m, "Shape"):
+                    bb = m.Shape.BoundBox
+                    zmin = min(zmin, bb.ZMin)
+                    zmax = max(zmax, bb.ZMax)
+                    found = True
+            
+            if not found and self.stock:
+                 # Fallback to stock if no model shape found
+                 stockBB = self.stock.Shape.BoundBox
+                 zmin = stockBB.ZMin
+                 zmax = stockBB.ZMax
+            
+            # Update Final Depth to model bottom
+            if not Path.Geom.isRoughly(obj.OpFinalDepth.Value, zmin):
+                obj.OpFinalDepth = zmin
+            if not Path.Geom.isRoughly(obj.FinalDepth.Value, zmin):
+                obj.FinalDepth = zmin
+            
+            # Update Start Depth to model top
+            if not Path.Geom.isRoughly(obj.OpStartDepth.Value, zmax):
+                obj.OpStartDepth = zmax
+            if not Path.Geom.isRoughly(obj.StartDepth.Value, zmax):
+                obj.StartDepth = zmax
 
     def opExecute(self, obj):
         """opExecute(obj) ... called whenever the receiver needs to be recalculated.

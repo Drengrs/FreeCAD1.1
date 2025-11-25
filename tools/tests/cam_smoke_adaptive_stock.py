@@ -66,6 +66,11 @@ def add_adaptive(job, step_down="3 mm"):
     op.StartDepth = "10 mm"
     op.FinalDepth = "0 mm"
     op.StepDown = step_down
+    op.ClearanceHeight = "15 mm"
+    op.SafeHeight = "12 mm"
+    print(
+        f"[INFO] Adaptive depths set: StartDepth={op.StartDepth}, FinalDepth={op.FinalDepth}, StepDown={op.StepDown}, Clearance={op.ClearanceHeight}, Safe={op.SafeHeight}"
+    )
     return op
 
 
@@ -80,17 +85,24 @@ def z_values_from_path(path):
 
 
 def main():
+    print("[INFO] CAMX Adaptive stock smoke test starting")
+
+    print(f"[DEBUG] Using Adaptive module from: {OpAdaptive.__file__}")
     doc = FreeCAD.newDocument("CAMX_AdaptiveSmoke")
     box = make_box(doc, "Workpiece", 50, 50, 10)
+    print("[INFO] Created workpiece box 50x50x10mm at Z=0")
     doc.recompute()
 
     job = create_job(doc, [box])
+    print(f"[INFO] Created Job '{job.Name}' with default ToolController")
 
     op = add_adaptive(job)
+    print(f"[INFO] Created Adaptive op '{op.Name}' (StartDepth={op.StartDepth}, FinalDepth={op.FinalDepth}, StepDown={op.StepDown})")
     doc.recompute()
 
     expect(hasattr(op, "Path"), "Adaptive op has Path attribute")
     z = z_values_from_path(op.Path)
+    print(f"[INFO] Adaptive path has {len(z)} Z moves; minZ={min(z) if z else 'n/a'}, maxZ={max(z) if z else 'n/a'}")
     expect(len(z) > 0, "Adaptive path contains Z motions")
     expect(abs(min(z) - 0.0) < 1e-3, "Adaptive path reaches final depth (0.0 mm)")
 

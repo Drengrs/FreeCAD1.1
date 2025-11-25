@@ -94,5 +94,12 @@ git checkout -b camx/<topic> camx/adaptive-fixes
 git push -u origin camx/<topic>
 ```
 
+## 10. Lessons Learned / Developer Notes
+- **Visual/Geometry Fallback**: Legacy operations (non-ModelAware) strictly require `obj.Base` to be populated. When implementing "stock-only" or fallback behavior, ensure you check `op.model` (Job Model) if `obj.Base` is empty.
+- **Loop Topology**: When feeding geometry to the legacy `area` engine, Edges must be grouped into closed Wires. Iterating `w.Edges` and adding them individually creates disjoint open loops, which causes clearing algorithms to fail or produce no output.
+- **Depth Defaults**: `ObjectOp.updateDepths` defaults to "Facing" behavior (clearing down to Model Top) when `Base` is empty. For Stock Clearing operations, override `opUpdateDepths` to force `FinalDepth` to the Model/Stock Bottom (`ZMin`).
+- **Testing Context**: When running smoke tests via `FreeCADCmd` in a dev environment, remember that `FreeCAD` runs code from the `build/` directory. Changes to `src/` must be built or manually applied to `build/` to take effect during testing.
+- **UX impact**: These backend fixes enable a seamless "one-click" workflow for Adaptive roughing (select op -> apply) without requiring UI changes or manual geometry selection, significantly improving usability for stock clearing.
+
 ---
 Keep this document evolving—add nuances (e.g., fixture naming rules, coding standards) as the CAMX effort grows.
