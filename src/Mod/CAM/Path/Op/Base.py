@@ -786,6 +786,33 @@ class ObjectOp(object):
         # in case they still have an expression referencing any op values
         obj.recompute()
 
+        # Shared preflight checks: validate Heights if the feature is enabled
+        if FeatureHeights & self.opFeatures(obj):
+            safe = obj.SafeHeight.Value
+            clear = obj.ClearanceHeight.Value
+            # OpStockZMax is guaranteed by updateDepths -> addOpValues
+            stock_top = obj.OpStockZMax.Value
+
+            # 1. Clearance should be strictly above Safe Height
+            if clear <= safe:
+                msg = translate(
+                    "CAM",
+                    "Clearance Height (%.2f) <= Safe Height (%.2f). "
+                    "Clearance should be higher to ensure safe transitions."
+                ) % (clear, safe)
+                Path.Log.warning(msg)
+                FreeCAD.Console.PrintWarning(msg + "\n")
+
+            # 2. Safe Height should be strictly above the highest stock material
+            if safe <= stock_top:
+                msg = translate(
+                    "CAM",
+                    "Safe Height (%.2f) <= Stock Top (%.2f). "
+                    "Rapid moves between custom locations might impact stock material."
+                ) % (safe, stock_top)
+                Path.Log.warning(msg)
+                FreeCAD.Console.PrintWarning(msg + "\n")
+
         self.commandlist = []
         self.commandlist.append(Path.Command("(%s)" % obj.Label))
         if obj.Comment:
