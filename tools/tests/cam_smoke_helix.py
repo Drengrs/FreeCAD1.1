@@ -34,14 +34,15 @@ def create_job(doc):
     doc.recompute()
     
     job = PathJob.Create("Job", [box])
-    tc = PathToolController.Create()
-    # Set tool diameter to 5.0
-    tc.Tool.Diameter = 5.0
-    job.Proxy.addToolController(tc)
     doc.recompute()
     return job
 
 def add_helix(job, hole_diameter, tool_diameter):
+    # Create a tool controller with the requested tool diameter
+    tc = PathToolController.Create()
+    tc.Tool.Diameter = tool_diameter
+    job.Proxy.addToolController(tc)
+    
     # Create a circle edge for the hole
     # Center at 10,10, Z=10 (top of box)
     circle_name = "HoleCircle"
@@ -53,17 +54,13 @@ def add_helix(job, hole_diameter, tool_diameter):
     # Add the circle edge to the operation Base
     # Format: (object, (subelement_name,))
     # Note: Part::Feature typically has 'Edge1' as subelement
-    op.Base = (circle, ("Edge1",))
+    op.Base = [(circle, ("Edge1",))]  # Must be a list, not a tuple
     
     op.StartDepth = "10 mm"
     op.FinalDepth = "0 mm"
     op.StepDown = "2 mm"
     op.StartRadius = "0 mm" # Inner radius offset
     op.OffsetExtra = "0 mm"
-    
-    # Ensure tool controller matches request
-    job.ToolController.Tool.Diameter = tool_diameter
-    op.ToolController = job.ToolController
     
     return op
 

@@ -206,6 +206,12 @@ class ObjectOp(PathOp.ObjectOp):
         if not job:
             return
 
+        # If self.model is not initialized yet (e.g., when called from Create() before setFromTemplate),
+        # skip auto-detection. This allows operations to be created programmatically with explicit Base.
+        if self.model is None:
+            Path.Log.debug("findAllHoles: self.model is None, skipping auto-detection")
+            return
+
         matchvector = None if job.JobType == "Multiaxis" else FreeCAD.Vector(0, 0, 1)
         tooldiameter = obj.ToolController.Tool.Diameter
 
