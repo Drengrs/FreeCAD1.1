@@ -52,6 +52,41 @@ def check_canned_cycles(values: Values) -> None:
             values["SUPPRESS_COMMANDS"] += ["G99", "G98", "G80"]
 
 
+def check_safety_settings(values: Values) -> None:
+    """Check post-processor safety settings for potential issues."""
+    # CAMX: Validate TOOLRETURN includes spindle stop
+    if values["TOOLRETURN"] and "M5" not in values["TOOLRETURN"]:
+        FreeCAD.Console.PrintWarning(
+            "CAMX Post-Safety: TOOLRETURN does not contain M5 (spindle stop). "
+            "Spindle may remain running after program completion.\n"
+        )
+    
+    # CAMX: Check if SAFETYBLOCK overrides PREAMBLE motion mode
+    if values["PREAMBLE"] and values["SAFETYBLOCK"]:
+        if ("G90" in values["PREAMBLE"] or "G91" in values["PREAMBLE"]) and \
+           ("G90" in values["SAFETYBLOCK"] or "G91" in values["SAFETYBLOCK"]):
+            preamble_mode = "G90" if "G90" in values["PREAMBLE"] else "G91"
+            safety_mode = "G90" if "G90" in values["SAFETYBLOCK"] else "G91"
+            if preamble_mode != safety_mode:
+                FreeCAD.Console.PrintWarning(
+                    f"CAMX Post-Safety: SAFETYBLOCK motion mode ({safety_mode}) "
+                    f"differs from PREAMBLE ({preamble_mode}). "
+                    f"SAFETYBLOCK setting will take precedence.\n"
+                )
+        
+        # CAMX: Check if SAFETYBLOCK overrides PREAMBLE units
+        if ("G20" in values["PREAMBLE"] or "G21" in values["PREAMBLE"]) and \
+           ("G20" in values["SAFETYBLOCK"] or "G21" in values["SAFETYBLOCK"]):
+            preamble_units = "G21" if "G21" in values["PREAMBLE"] else "G20"
+            safety_units = "G21" if "G21" in values["SAFETYBLOCK"] else "G20"
+            if preamble_units != safety_units:
+                FreeCAD.Console.PrintWarning(
+                    f"CAMX Post-Safety: SAFETYBLOCK units ({safety_units}) "
+                    f"differ from PREAMBLE ({preamble_units}). "
+                    f"SAFETYBLOCK setting will take precedence.\n"
+                )
+
+
 def output_coolant_off(values: Values, gcode: Gcode, coolant_mode: str) -> None:
     """Output the commands to turn coolant off if necessary."""
     comment: str
@@ -285,6 +320,7 @@ def export_common(values: Values, objectslist, filename: str) -> str:
     print(f'PostProcessor:  {values["POSTPROCESSOR_FILE_NAME"]} postprocessing...')
 
     check_canned_cycles(values)
+    check_safety_settings(values)  # CAMX: Validate post-processor safety settings
     output_header(values, gcode)
     output_safetyblock(values, gcode)
     output_tool_list(values, gcode, objectslist)
@@ -315,7 +351,8 @@ def export_common(values: Values, objectslist, filename: str) -> str:
     output_end_bcnc(values, gcode)
     output_postamble_header(values, gcode)
     output_tool_return(values, gcode)
-    output_safetyblock(values, gcode)
+    # CAMX: Removed duplicate SAFETYBLOCK call - already output at program start
+    # output_safetyblock(values, gcode)
     output_postamble(values, gcode)
 
     # add the appropriate end-of-line characters to the gcode, including after the last line
