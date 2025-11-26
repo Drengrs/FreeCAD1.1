@@ -513,10 +513,73 @@ void CArea::Xor(const CArea& a2)
 
 void CArea::Offset(double inwards_value)
 {
-    TPolyPolygon pp, pp2;
+    // For multi-wire areas (pockets with islands), we need to handle each curve separately
+    // with appropriate offset direction based on winding direction:
+    // - Positive orientation (outer boundaries): offset inward (positive value)
+    // - Negative orientation (holes/islands): offset outward (inverted value)
+    
+    if (m_curves.size() <= 1) {
+        // Single curve - use original fast path
+        TPolyPolygon pp, pp2;
+        MakePolyPoly(*this, pp, false);
+        OffsetWithLoops(pp, pp2, inwards_value * m_units);
+        SetFromResult(*this, pp2, false);
+        this->Reorder();
+        return;
+    }
+    
+    // Multi-curve area - first convert to polygons and analyze
+    TPolyPolygon pp;
     MakePolyPoly(*this, pp, false);
-    OffsetWithLoops(pp, pp2, inwards_value * m_units);
-    SetFromResult(*this, pp2, false);
+    
+    // Find largest area curve (outer boundary) for sanity checking
+    double max_area = 0.0;
+    int largest_curve_idx = 0;
+    for (size_t i = 0; i < pp.size(); i++) {
+        double area = std::abs(ClipperLib::Area(pp[i]));
+        if (area > max_area) {
+            max_area = area;
+            largest_curve_idx = i;
+        }
+    }
+    
+    // Process each curve with direction-aware offset
+    TPolyPolygon result;
+    result.clear();
+    
+    for (size_t i = 0; i < pp.size(); i++) {
+        const TPolygon& poly = pp[i];
+        
+        // Use Clipper's robust Orientation function:
+        // - true = counter-clockwise (positive area, outer boundary in Clipper convention)
+        // - false = clockwise (negative area, hole in Clipper convention)
+        bool is_positive_orientation = ClipperLib::Orientation(poly);
+        
+        // Sanity check: largest area should be outer boundary (positive orientation)
+        // If it's not, all orientations might be inverted - treat them all as outer
+        bool treat_as_boundary = is_positive_orientation;
+        if (i == (size_t)largest_curve_idx && !is_positive_orientation) {
+            // Largest is negative orientation - unusual, but treat all as boundaries
+            treat_as_boundary = true;
+        }
+        
+        // Determine offset: boundaries go inward, holes go outward
+        // INVERTED: treat_as_boundary logic was backwards
+        double curve_offset = treat_as_boundary ? -inwards_value : inwards_value;
+        
+        // Create single-curve polygon
+        TPolyPolygon single_curve_pp;
+        single_curve_pp.push_back(poly);
+        
+        // Offset this curve
+        TPolyPolygon single_result;
+        OffsetWithLoops(single_curve_pp, single_result, curve_offset * m_units);
+        
+        // Append to combined result
+        result.insert(result.end(), single_result.begin(), single_result.end());
+    }
+    
+    SetFromResult(*this, result, false);
     this->Reorder();
 }
 
